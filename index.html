@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="es">
+
+<head>
+  <meta charset="UTF-8" />
+  <link rel="icon" type="image/svg+xml" href="/vite.svg" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>BPO Global Services - Gestión de Requisiciones y Formación</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+</head>
+
+<body>
+  <div id="app">
+    <aside class="sidebar">
+      <div class="logo">
+        <img src="/logo.png" alt="BPO Logo" style="width: 40px; height: 40px; border-radius: 8px;">
+        <span class="logo-text">Global Services</span>
+      </div>
+      <nav class="nav-menu">
+        <button class="nav-item active" data-view="requisitions">
+          <span class="nav-icon">📋</span>
+          <span class="nav-label">Requisiciones</span>
+        </button>
+        <button class="nav-item" data-view="agents">
+          <span class="nav-icon">👥</span>
+          <span class="nav-label">Agentes</span>
+        </button>
+        <button class="nav-item" data-view="attendance">
+          <span class="nav-icon">📅</span>
+          <span class="nav-label">Asistencias</span>
+        </button>
+        <button class="nav-item" data-view="consolidated">
+          <span class="nav-icon">📊</span>
+          <span class="nav-label">Consolidados</span>
+        </button>
+        <button class="nav-item" data-view="export">
+          <span class="nav-icon">📤</span>
+          <span class="nav-label">Exportar / Finalizar</span>
+        </button>
+      </nav>
+      <div class="sidebar-footer">
+        <p class="status-badge">Sistema MVP v1.0</p>
+      </div>
+    </aside>
+
+    <main class="main-content">
+      <header class="top-bar">
+        <h1 id="view-title">Requisiciones</h1>
+        <div class="user-meta">
+          <span id="current-date"></span>
+        </div>
+      </header>
+
+      <section id="content-container">
+        <!-- Views will be injected here -->
+      </section>
+    </main>
+  </div>
+  <script type="module" src="/src/main.js"></script>
+</body>
+
+</html>
