@@ -1,19 +1,64 @@
 import './style.css'
+import { supabase } from './supabase'
 
 // --- State Management ---
 const state = {
-  requisitions: JSON.parse(localStorage.getItem('bpo_requisitions') || '[]'),
-  agents: JSON.parse(localStorage.getItem('bpo_agents') || '[]'),
-  attendance: JSON.parse(localStorage.getItem('bpo_attendance') || '{}'),
-  checklists: JSON.parse(localStorage.getItem('bpo_checklists') || '{}'),
-  currentView: 'requisitions'
+  requisitions: [],
+  agents: [],
+  attendance: {}, // { agentId: { date: { attended: true, note: '' } } }
+  checklists: {},  // { date: { items: [], note: '' } }
+  currentView: 'requisitions',
+  loading: false
 }
 
-const saveState = () => {
-  localStorage.setItem('bpo_requisitions', JSON.stringify(state.requisitions));
-  localStorage.setItem('bpo_agents', JSON.stringify(state.agents));
-  localStorage.setItem('bpo_attendance', JSON.stringify(state.attendance));
-  localStorage.setItem('bpo_checklists', JSON.stringify(state.checklists));
+// Data fetching
+const fetchData = async () => {
+  state.loading = true;
+  updateLoadingUI();
+
+  try {
+    const [reqs, ags, atts, chks] = await Promise.all([
+      supabase.from('requisitions').select('*').order('created_at', { ascending: false }),
+      supabase.from('agents').select('*'),
+      supabase.from('attendance').select('*'),
+      supabase.from('checklists').select('*')
+    ]);
+
+    state.requisitions = reqs.data || [];
+    state.agents = ags.data || [];
+
+    // Transform flat attendance to nested object
+    state.attendance = {};
+    (atts.data || []).forEach(row => {
+      if (!state.attendance[row.agent_id]) state.attendance[row.agent_id] = {};
+      state.attendance[row.agent_id][row.attendance_date] = {
+        attended: row.attended,
+        note: row.note,
+        id: row.id // store original id for updates if needed
+      };
+    });
+
+    // Transform flat checklists to object
+    state.checklists = {};
+    (chks.data || []).forEach(row => {
+      state.checklists[row.check_date] = { items: row.items, note: row.note };
+    });
+
+  } catch (error) {
+    console.error('Error fetching data:', error);
+    alert('Error al cargar datos de Supabase.');
+  } finally {
+    state.loading = false;
+    updateLoadingUI();
+    renderView(state.currentView);
+  }
+}
+
+const updateLoadingUI = () => {
+  const container = document.getElementById('content-container');
+  if (state.loading && container.innerHTML === '') {
+    container.innerHTML = '<div class="empty-state">Conectando con Supabase...</div>';
+  }
 }
 
 // --- Router ---
@@ -27,7 +72,6 @@ const navigate = (view) => {
     item.classList.toggle('active', item.dataset.view === view);
   });
 
-  // Update Title
   const titles = {
     requisitions: 'Gestión de Requisiciones',
     agents: 'Registro de Agentes',
@@ -40,9 +84,12 @@ const navigate = (view) => {
   renderView(view);
 }
 
-// --- Views Rendering ---
 const renderView = (view) => {
   contentContainer.innerHTML = '';
+  if (state.loading) {
+    contentContainer.innerHTML = '<div class="empty-state">Cargando datos...</div>';
+    return;
+  }
 
   switch (view) {
     case 'requisitions': renderRequisitionsView(); break;
@@ -87,7 +134,7 @@ const renderRequisitionsView = () => {
           <label class="form-label">Objetivo (RRHH)</label>
           <input type="text" id="req-objective" class="form-control" placeholder="Ej: Reemplazo por rotación">
         </div>
-        <button type="submit" class="btn btn-primary">Registrar Requisición</button>
+        <button type="submit" class="btn btn-primary" id="req-submit">Registrar Requisición</button>
       </form>
     </div>
 
@@ -106,13 +153,13 @@ const renderRequisitionsView = () => {
               </tr>
             </thead>
             <tbody>
-              ${state.requisitions.map((r, i) => `
+              ${state.requisitions.map((r) => `
                 <tr>
                   <td><strong>${r.role}</strong></td>
-                  <td>${r.date}</td>
-                  <td>${r.count}</td>
+                  <td>${r.start_date || r.date || '-'}</td>
+                  <td>${r.agents_count || r.count || 0}</td>
                   <td><small>${r.objective || '-'}</small></td>
-                  <td><button class="btn btn-secondary btn-sm" onclick="deleteReq(${i})">Eliminar</button></td>
+                  <td><button class="btn btn-secondary btn-sm" onclick="deleteReq('${r.id}')">Eliminar</button></td>
                 </tr>
               `).join('')}
             </tbody>
@@ -122,26 +169,30 @@ const renderRequisitionsView = () => {
     </div>
   `;
 
-  document.getElementById('requisition-form')?.addEventListener('submit', (e) => {
+  document.getElementById('requisition-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
+    const btn = document.getElementById('req-submit');
+    btn.disabled = true;
+    btn.innerText = 'Guardando...';
+
     const newReq = {
-      id: Date.now(),
       role: document.getElementById('req-role').value,
       salary: document.getElementById('req-salary').value,
-      desc: document.getElementById('req-desc').value,
-      count: document.getElementById('req-count').value,
-      date: document.getElementById('req-date').value,
+      description: document.getElementById('req-desc').value,
+      agents_count: document.getElementById('req-count').value,
+      start_date: document.getElementById('req-date').value,
       objective: document.getElementById('req-objective').value,
     };
-    state.requisitions.push(newReq);
-    saveState();
-    renderView('requisitions');
+
+    const { error } = await supabase.from('requisitions').insert([newReq]);
+    if (error) alert('Error: ' + error.message);
+    else await fetchData();
   });
 }
 
 // 2. Agents View
 const renderAgentsView = () => {
-  if (state.requisitions.length === 0) {
+  if (state.requisitions.length === 0 && !state.loading) {
     contentContainer.innerHTML = `<div class="card empty-state">Primero debes crear una requisición para vincular agentes.</div>`;
     return;
   }
@@ -169,11 +220,11 @@ const renderAgentsView = () => {
             <label class="form-label">Requisición Asociada</label>
             <select id="agent-req" class="form-control" required>
               <option value="">Seleccione...</option>
-              ${state.requisitions.map(r => `<option value="${r.id}">${r.role} (${r.date})</option>`).join('')}
+              ${state.requisitions.map(r => `<option value="${r.id}">${r.role} (${r.start_date || r.date})</option>`).join('')}
             </select>
           </div>
         </div>
-        <button type="submit" class="btn btn-primary">Vincular Agente</button>
+        <button type="submit" class="btn btn-primary" id="agent-submit">Vincular Agente</button>
       </form>
     </div>
 
@@ -191,14 +242,14 @@ const renderAgentsView = () => {
               </tr>
             </thead>
             <tbody>
-              ${state.agents.map((a, i) => {
-    const req = state.requisitions.find(r => r.id == a.reqId);
+              ${state.agents.map((a) => {
+    const req = state.requisitions.find(r => r.id == a.requisition_id);
     return `
                 <tr>
                   <td><strong>${a.name}</strong></td>
-                  <td>${a.idNumber}</td>
+                  <td>${a.id_number}</td>
                   <td>${req ? req.role : 'Desconocida'}</td>
-                  <td><button class="btn btn-secondary btn-sm" onclick="deleteAgent(${i})">Eliminar</button></td>
+                  <td><button class="btn btn-secondary btn-sm" onclick="deleteAgent('${a.id}')">Eliminar</button></td>
                 </tr>`;
   }).join('')}
             </tbody>
@@ -208,18 +259,21 @@ const renderAgentsView = () => {
     </div>
   `;
 
-  document.getElementById('agent-form')?.addEventListener('submit', (e) => {
+  document.getElementById('agent-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
+    const btn = document.getElementById('agent-submit');
+    btn.disabled = true;
+
     const newAgent = {
-      id: Date.now(),
       name: document.getElementById('agent-name').value,
-      idNumber: document.getElementById('agent-id').value,
+      id_number: document.getElementById('agent-id').value,
       email: document.getElementById('agent-email').value,
-      reqId: document.getElementById('agent-req').value
+      requisition_id: document.getElementById('agent-req').value
     };
-    state.agents.push(newAgent);
-    saveState();
-    renderView('agents');
+
+    const { error } = await supabase.from('agents').insert([newAgent]);
+    if (error) alert('Error: ' + error.message);
+    else await fetchData();
   });
 }
 
@@ -230,9 +284,7 @@ const renderAttendanceView = () => {
     return;
   }
 
-  // Get current date for marking (today is default)
   const today = new Date().toISOString().split('T')[0];
-  const [selectedDate, setSelectedDate] = [today, (val) => { /* logic to reload view with date */ }];
 
   contentContainer.innerHTML = `
     <div class="top-actions" style="margin-bottom: 2rem; display: flex; align-items: flex-end; gap: 1rem;">
@@ -244,7 +296,7 @@ const renderAttendanceView = () => {
         <label class="form-label">Filtrar por Requisición</label>
          <select id="filter-req" class="form-control">
             <option value="all">Todos los grupos</option>
-            ${state.requisitions.map(r => `<option value="${r.id}">${r.role} (${r.date})</option>`).join('')}
+            ${state.requisitions.map(r => `<option value="${r.id}">${r.role} (${r.start_date})</option>`).join('')}
          </select>
       </div>
     </div>
@@ -255,14 +307,17 @@ const renderAttendanceView = () => {
         <span class="status-badge" id="date-label">${today}</span>
       </div>
       <div class="checklist-grid" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 1rem; margin-bottom: 1rem;">
-        ${['Conexión Estable', 'Herramientas Activas', 'Cámara Encendida', 'Participación', 'Material Entregado'].map((item, idx) => `
+        ${['Conexión Estable', 'Herramientas Activas', 'Cámara Encendida', 'Participación', 'Material Entregado'].map((item) => {
+    const dayChk = state.checklists[today]?.items || [];
+    const isChecked = dayChk.includes(item);
+    return `
           <label style="display: flex; align-items: center; gap: 0.5rem; cursor: pointer;">
-            <input type="checkbox" class="quality-check" data-item="${item}" style="width: 18px; height: 18px;">
+            <input type="checkbox" class="quality-check" data-item="${item}" ${isChecked ? 'checked' : ''} style="width: 18px; height: 18px;">
             <span style="font-size: 0.9rem;">${item}</span>
-          </label>
-        `).join('')}
+          </label>`;
+  }).join('')}
       </div>
-      <textarea id="checklist-note" class="form-control" placeholder="Nota opcional del día..." rows="2"></textarea>
+      <textarea id="checklist-note" class="form-control" placeholder="Nota opcional del día..." rows="2">${state.checklists[today]?.note || ''}</textarea>
     </div>
 
     <div class="card">
@@ -276,37 +331,8 @@ const renderAttendanceView = () => {
             <th>Consolidado</th>
           </tr>
         </thead>
-        <tbody>
-          ${state.agents.map(agent => {
-    const att = state.attendance[agent.id]?.[today] || { attended: null, note: '' };
-    const history = Object.values(state.attendance[agent.id] || {}).filter(day => day.attended === true).length;
-
-    return `
-            <tr>
-              <td>
-                <div style="display: flex; flex-direction: column;">
-                  <span style="font-weight: 600;">${agent.name}</span>
-                  <small style="color: var(--text-muted)">${agent.idNumber}</small>
-                </div>
-              </td>
-              <td>
-                <div style="display: flex; gap: 0.5rem;">
-                  <button class="attendance-marker marker-yes ${att.attended === true ? 'active' : ''}" 
-                          data-agent="${agent.id}" data-val="true">SÍ</button>
-                  <button class="attendance-marker marker-no ${att.attended === false ? 'active' : ''}" 
-                          data-agent="${agent.id}" data-val="false">NO</button>
-                </div>
-              </td>
-              <td>
-                <input type="text" class="form-control agent-note" 
-                       data-agent="${agent.id}" value="${att.note || ''}" 
-                       placeholder="Escribir nota..." style="padding: 0.4rem 0.8rem; font-size: 0.85rem">
-              </td>
-              <td>
-                <span class="status-badge">${history} días</span>
-              </td>
-            </tr>`;
-  }).join('')}
+        <tbody id="attendance-tbody">
+          ${renderAttendanceRows(today)}
         </tbody>
       </table>
       <div style="margin-top: 1.5rem; display: flex; justify-content: flex-end;">
@@ -315,50 +341,89 @@ const renderAttendanceView = () => {
     </div>
   `;
 
-  // Handle Event Listeners
-  const dateInput = document.getElementById('attendance-date');
-  dateInput.addEventListener('change', () => {
-    // In a real app we would reload with this date's data
-    const newDate = dateInput.value;
-    document.getElementById('date-label').textContent = newDate;
-  });
+  // Attach dynamic row events
+  attachAttendanceEvents();
 
-  document.querySelectorAll('.attendance-marker').forEach(btn => {
-    btn.addEventListener('click', (e) => {
-      const agentId = btn.dataset.agent;
-      const val = btn.dataset.val === 'true';
+  document.getElementById('save-attendance').addEventListener('click', async () => {
+    const selDate = document.getElementById('attendance-date').value;
+    const records = [];
 
-      // Update UI feedback
-      const row = btn.parentElement;
-      row.querySelectorAll('.attendance-marker').forEach(b => b.classList.remove('active'));
-      btn.classList.add('active');
-    });
-  });
-
-  document.getElementById('save-attendance').addEventListener('click', () => {
-    const selDate = dateInput.value;
-
-    // Save Attendance
     document.querySelectorAll('.attendance-marker.active').forEach(marker => {
       const agentId = marker.dataset.agent;
       const attended = marker.dataset.val === 'true';
       const noteInput = document.querySelector(`.agent-note[data-agent="${agentId}"]`);
-      const note = noteInput ? noteInput.value : '';
-
-      if (!state.attendance[agentId]) state.attendance[agentId] = {};
-      state.attendance[agentId][selDate] = { attended, note };
+      records.push({
+        agent_id: agentId,
+        attendance_date: selDate,
+        attended: attended,
+        note: noteInput ? noteInput.value : ''
+      });
     });
+
+    if (records.length === 0) { alert('No hay marcaciones para guardar.'); return; }
+
+    // Upsert attendance
+    const { error: attError } = await supabase.from('attendance').upsert(records, { onConflict: 'agent_id, attendance_date' });
 
     // Save Checklist
     const checks = Array.from(document.querySelectorAll('.quality-check'))
       .filter(c => c.checked)
       .map(c => c.dataset.item);
     const dayNote = document.getElementById('checklist-note').value;
-    state.checklists[selDate] = { items: checks, note: dayNote };
+    const { error: chkError } = await supabase.from('checklists').upsert({
+      check_date: selDate,
+      items: checks,
+      note: dayNote
+    }, { onConflict: 'check_date' });
 
-    saveState();
-    alert(`Asistencias para el día ${selDate} guardadas correctamente.`);
-    renderView('attendance');
+    if (attError || chkError) alert('Error al guardar datos.');
+    else {
+      alert('Datos guardados en Supabase.');
+      await fetchData();
+    }
+  });
+}
+
+const renderAttendanceRows = (date) => {
+  return state.agents.map(agent => {
+    const att = state.attendance[agent.id]?.[date] || { attended: null, note: '' };
+    const history = Object.values(state.attendance[agent.id] || {}).filter(day => day.attended === true).length;
+
+    return `
+    <tr>
+      <td>
+        <div style="display: flex; flex-direction: column;">
+          <span style="font-weight: 600;">${agent.name}</span>
+          <small style="color: var(--text-muted)">${agent.id_number}</small>
+        </div>
+      </td>
+      <td>
+        <div style="display: flex; gap: 0.5rem;">
+          <button class="attendance-marker marker-yes ${att.attended === true ? 'active' : ''}" 
+                  data-agent="${agent.id}" data-val="true">SÍ</button>
+          <button class="attendance-marker marker-no ${att.attended === false ? 'active' : ''}" 
+                  data-agent="${agent.id}" data-val="false">NO</button>
+        </div>
+      </td>
+      <td>
+        <input type="text" class="form-control agent-note" 
+               data-agent="${agent.id}" value="${att.note || ''}" 
+               placeholder="Escribir nota..." style="padding: 0.4rem 0.8rem; font-size: 0.85rem">
+      </td>
+      <td>
+        <span class="status-badge">${history} días</span>
+      </td>
+    </tr>`;
+  }).join('');
+}
+
+const attachAttendanceEvents = () => {
+  document.querySelectorAll('.attendance-marker').forEach(btn => {
+    btn.onclick = () => {
+      const parent = btn.parentElement;
+      parent.querySelectorAll('.attendance-marker').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+    };
   });
 }
 
@@ -376,7 +441,7 @@ const renderConsolidatedView = () => {
           <label class="form-label">Seleccionar Requisición</label>
           <select id="consolidated-req" class="form-control">
             <option value="">Seleccione grupo...</option>
-            ${state.requisitions.map(r => `<option value="${r.id}">${r.role} (${r.date})</option>`).join('')}
+            ${state.requisitions.map(r => `<option value="${r.id}">${r.role} (${r.start_date})</option>`).join('')}
           </select>
         </div>
         <button class="btn btn-secondary" onclick="window.print()">Imprimir Reporte</button>
@@ -392,13 +457,12 @@ const renderConsolidatedView = () => {
     const reqId = e.target.value;
     if (!reqId) return;
 
-    const filteredAgents = state.agents.filter(a => a.reqId == reqId);
+    const filteredAgents = state.agents.filter(a => a.requisition_id == reqId);
     if (filteredAgents.length === 0) {
       document.getElementById('matrix-container').innerHTML = '<p class="empty-state">No hay agentes vinculados a esta requisición.</p>';
       return;
     }
 
-    // Get all unique dates from attendance records for these agents
     const dates = new Set();
     filteredAgents.forEach(a => {
       if (state.attendance[a.id]) {
@@ -424,7 +488,7 @@ const renderConsolidatedView = () => {
             <tr>
               <td style="position: sticky; left: 0; background: var(--bg-card); z-index: 5;">
                 <strong>${agent.name}</strong><br>
-                <small>${agent.idNumber}</small>
+                <small>${agent.id_number}</small>
               </td>
               ${sortedDates.map(d => {
         const att = state.attendance[agent.id]?.[d];
@@ -443,12 +507,12 @@ const renderConsolidatedView = () => {
   });
 }
 
-// 4. Export View
+// 5. Export View
 const renderExportView = () => {
   contentContainer.innerHTML = `
     <div class="card">
       <h2 style="margin-bottom: 1rem">Consolidado Final</h2>
-      <p style="color: var(--text-muted); margin-bottom: 2rem;">Este paquete contiene toda la información de requisiciones, agentes vinculados y su historial de asistencia para ser enviado al sistema de automatización.</p>
+      <p style="color: var(--text-muted); margin-bottom: 2rem;">Paquete completo con datos de Supabase.</p>
       
       <div class="grid grid-3" style="margin-bottom: 2rem">
         <div class="stat-card" style="background: var(--glass); padding: 1.5rem; border-radius: 12px; text-align: center;">
@@ -460,31 +524,34 @@ const renderExportView = () => {
           <div style="font-size: 0.8rem; color: var(--text-muted)">Agentes</div>
         </div>
         <div class="stat-card" style="background: var(--glass); padding: 1.5rem; border-radius: 12px; text-align: center;">
-          <div style="font-size: 2rem; font-weight: 700;">${Object.keys(state.attendance).length}</div>
+          <div style="font-size: 2rem; font-weight: 700;">${Object.values(state.attendance).reduce((acc, curr) => acc + Object.keys(curr).length, 0)}</div>
           <div style="font-size: 0.8rem; color: var(--text-muted)">Seguimientos</div>
         </div>
       </div>
 
       <div class="form-group">
-        <label class="form-label">Webhook URL (Opcional para el demo)</label>
+        <label class="form-label">Webhook URL</label>
         <input type="text" id="webhook-url" class="form-control" placeholder="https://hook.make.com/...">
       </div>
       
       <div style="display: flex; gap: 1rem;">
-        <button class="btn btn-primary" id="finalize-all">Finalizar y Enviar a Webhook</button>
-        <button class="btn btn-secondary" id="download-json">Descargar JSON</button>
+        <button class="btn btn-primary" id="finalize-all">Enviar a Webhook</button>
+        <button class="btn btn-secondary" id="download-json">Bajar JSON</button>
       </div>
     </div>
 
     <div class="card">
-      <h2 style="margin-bottom: 1rem">Previsualización de Datos</h2>
+      <h2 style="margin-bottom: 1rem">Data Cloud Preview</h2>
       <pre style="background: #000; padding: 1rem; border-radius: 8px; font-size: 0.85rem; max-height: 400px; overflow: auto; color: #10b981;">
 ${JSON.stringify({ requisitions: state.requisitions, agents: state.agents, attendance: state.attendance, checklists: state.checklists }, null, 2)}
       </pre>
     </div>
   `;
 
-  document.getElementById('finalize-all').addEventListener('click', async () => {
+  document.getElementById('finalize-all').addEventListener('click', async (e) => {
+    const webhookUrl = document.getElementById('webhook-url').value;
+    if (!webhookUrl) return alert('Pon un webhook.');
+
     const data = {
       timestamp: new Date().toISOString(),
       requisitions: state.requisitions,
@@ -493,40 +560,29 @@ ${JSON.stringify({ requisitions: state.requisitions, agents: state.agents, atten
       checklists: state.checklists
     };
 
-    console.log('Final Data Package:', data);
-    alert('Paquete de datos generado. En un entorno real, esto se enviaría al webhook especificado.');
-  });
-
-  document.getElementById('download-json').addEventListener('click', () => {
-    const data = {
-      requisitions: state.requisitions,
-      agents: state.agents,
-      attendance: state.attendance,
-      checklists: state.checklists
-    };
-    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `bpo_data_${new Date().toISOString().split('T')[0]}.json`;
-    a.click();
+    try {
+      e.target.innerText = 'Enviando...';
+      await fetch(webhookUrl, { method: 'POST', mode: 'no-cors', body: JSON.stringify(data) });
+      alert('Enviado.');
+    } catch { alert('Error.'); }
+    finally { e.target.innerText = 'Enviar a Webhook'; }
   });
 }
 
-// --- Global Actions ---
-window.deleteReq = (index) => {
-  if (confirm('¿Seguro que deseas eliminar esta requisición?')) {
-    state.requisitions.splice(index, 1);
-    saveState();
-    renderView('requisitions');
+// --- Global Actions (attached as window properties for the onclick handlers in HTML strings) ---
+window.deleteReq = async (id) => {
+  if (confirm('Eliminar?')) {
+    const { error } = await supabase.from('requisitions').delete().eq('id', id);
+    if (error) alert(error.message);
+    else await fetchData();
   }
 }
 
-window.deleteAgent = (index) => {
-  if (confirm('¿Seguro que deseas eliminar este agente?')) {
-    state.agents.splice(index, 1);
-    saveState();
-    renderView('agents');
+window.deleteAgent = async (id) => {
+  if (confirm('Eliminar?')) {
+    const { error } = await supabase.from('agents').delete().eq('id', id);
+    if (error) alert(error.message);
+    else await fetchData();
   }
 }
 
@@ -536,10 +592,9 @@ navItems.forEach(item => {
 });
 
 document.getElementById('current-date').textContent = new Intl.DateTimeFormat('es-ES', {
-  weekday: 'long',
-  year: 'numeric',
-  month: 'long',
-  day: 'numeric'
+  weekday: 'long', year: 'numeric', month: 'long', day: 'numeric'
 }).format(new Date());
 
+// Kickstart
+fetchData();
 navigate('requisitions');
