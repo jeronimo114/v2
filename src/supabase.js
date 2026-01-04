@@ -3,8 +3,8 @@ import { createClient } from '@supabase/supabase-js'
 const supabaseUrl = import.meta.env.VITE_SUPABASE_URL
 const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY
 
-if (supabaseUrl === 'YOUR_SUPABASE_URL' || !supabaseUrl) {
-    console.warn('Supabase URL is not configured. Database features will not work.')
+if (!supabaseUrl || !supabaseAnonKey || supabaseUrl === 'YOUR_SUPABASE_URL') {
+    console.error('Supabase configuration missing or invalid. Check your .env file.')
 }
 
 export const supabase = createClient(supabaseUrl, supabaseAnonKey)
